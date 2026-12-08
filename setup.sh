@@ -15,6 +15,7 @@ case "${1:-install}" in
     exit 0 ;;
   --start)
     grep -qx 'CONFIRM_FREE_QUOTA=yes' "$cfg/config.env" || { echo 'Verify the free quota and set CONFIRM_FREE_QUOTA=yes first.' >&2; exit 1; }
+    systemctl --user start "$name-check.service"
     systemctl --user enable --now "$name.service"
     printf '%s\n' "Follow logs: journalctl --user -u $name.service -f"
     exit 0 ;;
@@ -28,9 +29,16 @@ esac
 
 install -d -m 700 "$app" "$cfg" "$units"
 install -m 600 "$here/retry.py" "$app/retry.py"
-if [[ ! -x "$app/venv/bin/oci" ]]; then
+oci_version=3.98.0
+if [[ ! -x "$app/venv/bin/python" ]]; then
   python3 -m venv "$app/venv"
-  "$app/venv/bin/python" -m pip install 'oci-cli==3.97.0'
+fi
+installed_version=""
+if [[ -x "$app/venv/bin/oci" ]]; then
+  installed_version="$("$app/venv/bin/oci" --version 2>/dev/null)" || installed_version=""
+fi
+if [[ "$installed_version" != "$oci_version" ]]; then
+  "$app/venv/bin/python" -m pip install "oci-cli==$oci_version"
 fi
 if [[ ! -e "$cfg/config.env" ]]; then
   install -m 600 "$here/config.env.example" "$cfg/config.env"

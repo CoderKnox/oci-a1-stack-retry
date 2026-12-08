@@ -74,5 +74,74 @@ class PlanTests(unittest.TestCase):
         self.assertFalse(capacity_only("Error: InvalidParameter"))
         self.assertFalse(capacity_only("Error: Out of host capacity\nError: Permission denied"))
 
+class FakeClient:
+    def __init__(self, apply_status="SUCCEEDED"):
+        self.apply_status = apply_status
+        self.applies = []
+
+    def data(self, cmd, *args):
+        if cmd == "list":
+            return []
+        if cmd == "create-plan-job":
+            return {"id": "plan-id"}
+        if cmd == "create-apply-job":
+            self.applies.append(args)
+            return {"id": "apply-id"}
+        if cmd == "get":
+            return {"lifecycle-state": "SUCCEEDED" if args[-1] == "plan-id" else self.apply_status}
+        raise AssertionError(cmd)
+
+    def file(self, cmd, *_):
+        if cmd == "get-job-tf-plan":
+            return fixture()
+        if cmd == "get-job-tf-state":
+            return {"resources": [{"mode": "managed", "type": "oci_core_instance",
+                                   "instances": [{"attributes": {"id": "vm-id"}}]}]}
+        raise AssertionError(cmd)
+
+    def job(self, cmd, *_):
+        assert cmd == "get-job-logs-content"
+        return "Error: Out of host capacity"
+
+    def run(self, *args):
+        assert args == ("compute", "instance", "get", "--instance-id", "vm-id")
+        return '{"data": {"lifecycle-state": "RUNNING"}}'
+
+
+class FlowTests(unittest.TestCase):
+    def test_dry_run_never_applies(self):
+        import time
+        from retry import attempt
+        client = FakeClient()
+        self.assertEqual(attempt(client, "stack", {}, None, time.time() + 10, True), "plan_ok")
+        self.assertEqual(client.applies, [])
+
+    def test_live_uses_reviewed_plan_and_verifies_running(self):
+        import tempfile
+        import time
+        from pathlib import Path
+        from retry import attempt
+        client = FakeClient()
+        with tempfile.TemporaryDirectory() as directory:
+            state = {}
+            self.assertEqual(attempt(client, "stack", state, Path(directory) / "state.json",
+                                     time.time() + 10, False), "running")
+            self.assertTrue(state["apply_completed"])
+        self.assertEqual(len(client.applies), 1)
+        self.assertIn("plan-id", client.applies[0])
+
+    def test_only_capacity_returns_retry(self):
+        import tempfile
+        import time
+        from pathlib import Path
+        from retry import attempt
+        client = FakeClient("FAILED")
+        with tempfile.TemporaryDirectory() as directory:
+            state = {}
+            self.assertEqual(attempt(client, "stack", state, Path(directory) / "state.json",
+                                     time.time() + 10, False), "capacity")
+            self.assertFalse(state["apply_in_flight"])
+
+
 if __name__ == "__main__":
     unittest.main()
