@@ -8,10 +8,12 @@ import subprocess
 import sys
 import time
 from datetime import datetime
+from itertools import count
 from pathlib import Path
 
 INSTANCE_NAME = "always-free-ubuntu"
 SHAPE = "VM.Standard.A1.Flex"
+RETRY_WINDOW_SECONDS = 15 * 24 * 60 * 60
 
 
 def log(message):
@@ -27,12 +29,12 @@ def parse_args():
     parser.add_argument("--image", required=True)
     parser.add_argument("--ssh-public-key", type=Path, default=Path.home() / "target.pub")
     parser.add_argument("--config-file", type=Path, default=Path.home() / ".oci" / "config")
-    parser.add_argument("--attempts", type=int, default=72)
+    parser.add_argument("--attempts", type=int, help="Optional cap within the 15-day retry window.")
     parser.add_argument("--interval", type=int, default=300, help="Seconds between attempts.")
     parser.add_argument("--background", action="store_true")
     parser.add_argument("--log-file", type=Path, default=Path.home() / "oci_retry.log")
     args = parser.parse_args()
-    if args.attempts < 1 or args.interval < 1:
+    if args.interval < 1 or (args.attempts is not None and args.attempts < 1):
         parser.error("--attempts and --interval must be positive")
     if not (args.compartment.startswith(("ocid1.compartment.", "ocid1.tenancy."))
             and args.subnet.startswith("ocid1.subnet.") and args.image.startswith("ocid1.image.")):
@@ -65,6 +67,7 @@ def read_data(result, operation, *, empty_list=False):
 
 
 def retry_launch(oci, args):
+    deadline = time.monotonic() + RETRY_WINDOW_SECONDS
     base = [
         oci, "compute", "instance",
     ]
@@ -97,8 +100,11 @@ def retry_launch(oci, args):
         "--boot-volume-size-in-gbs", "50", "--no-retry",
         "--ssh-authorized-keys-file", str(args.ssh_public_key),
     ]
-    for attempt in range(1, args.attempts + 1):
-        log(f"Attempt {attempt}/{args.attempts}.")
+    for attempt in count(1):
+        if time.monotonic() >= deadline:
+            break
+        limit = f"/{args.attempts}" if args.attempts is not None else ""
+        log(f"Attempt {attempt}{limit}.")
         result = call_oci(launch)
         if result.returncode == 0:
             instance = read_data(result, "instance launch")
@@ -114,10 +120,14 @@ def retry_launch(oci, args):
         if "out of host capacity" not in error.lower():
             log("Stopped. Check OCI Console before restarting.")
             return 1
-        if attempt < args.attempts:
-            log(f"Retrying in {args.interval} seconds.")
-            time.sleep(args.interval)
-    log(f"No host capacity after {args.attempts} attempts. Stopped.")
+        if args.attempts is not None and attempt >= args.attempts:
+            log(f"No host capacity after {args.attempts} attempts. Stopped.")
+            return 2
+        if time.monotonic() + args.interval >= deadline:
+            break
+        log(f"Retrying in {args.interval} seconds.")
+        time.sleep(args.interval)
+    log("No further attempt fits within the 15-day retry window. Stopped.")
     return 2
 
 

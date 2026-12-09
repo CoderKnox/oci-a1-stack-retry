@@ -32,10 +32,11 @@ and check OCI Console for an instance or a launch still in progress.
    ```
 
 The first attempt runs immediately. On `Out of host capacity`, the job waits
-five minutes and tries again, up to 72 attempts. A successful launch request
-ends the job. Check the instance lifecycle state in OCI Console before
-connecting. Other failures, including a request timeout, end the job for manual
-inspection.
+five minutes and tries again. It starts no new launch requests 15 days after
+the worker starts. Use `--attempts` to set a lower cap for a particular run.
+A successful launch request ends the job. Check the instance lifecycle state
+in OCI Console before connecting. Other failures, including a request timeout,
+end the job for manual inspection.
 
 The process checks for an existing `always-free-ubuntu` instance in the
 target compartment. It holds a local lock while it runs. The process stays in

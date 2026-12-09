@@ -68,6 +68,30 @@ class RetryTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "OCI compute instance launch timed out"):
                 retry.call_oci(command)
 
+    def test_default_attempt_cap_is_unset(self):
+        with patch.object(sys, "argv", [
+            "retry.py", "--region", "ap-mumbai-1", "--availability-domain", "TEST-AD",
+            "--compartment", "ocid1.tenancy.test", "--subnet", "ocid1.subnet.test",
+            "--image", "ocid1.image.test",
+        ]):
+            self.assertIsNone(retry.parse_args().attempts)
+
+    def test_retries_past_old_default_attempt_cap(self):
+        self.args.attempts = None
+        self.check_retry([self.empty] + [self.capacity] * 72 + [self.accepted], 0, 74, 72)
+
+    def test_no_retry_if_wait_would_reach_deadline(self):
+        self.args.attempts = None
+        elapsed = retry.RETRY_WINDOW_SECONDS - self.args.interval
+        with patch.object(retry.time, "monotonic", side_effect=[0, 0, elapsed]):
+            self.check_retry([self.empty, self.capacity], 2, 2, 0)
+
+    def test_no_retry_if_sleep_overshoots_deadline(self):
+        self.args.attempts = None
+        with patch.object(retry.time, "monotonic",
+                          side_effect=[0, 0, 0, retry.RETRY_WINDOW_SECONDS]):
+            self.check_retry([self.empty, self.capacity], 2, 2, 1)
+
     def test_launch_success(self):
         self.check_retry([self.empty, self.accepted], 0, 2, 0)
 
