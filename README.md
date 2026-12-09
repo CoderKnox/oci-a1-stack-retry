@@ -46,6 +46,9 @@ To follow its output:
 tail -f ~/oci_retry.log
 ```
 
+The log identifies the failing OCI command and includes the CLI error message.
+For live terminal output, run the same Python command with `--background` omitted.
+
 The start command prints its process ID. To stop future attempts, send that
 process `SIGTERM`. Inspect OCI Console for a request already submitted before
 starting again.

@@ -38,6 +38,36 @@ class RetryTests(unittest.TestCase):
                 self.assertIn("--no-retry", launch)
                 self.assertIn("--ssh-authorized-keys-file", launch)
 
+    def test_empty_cli_output_means_no_instances(self):
+        self.check_retry([response(0, " \n"), self.accepted], 0, 2, 0)
+
+    def test_bad_lookup_reports_oci_output_without_launching(self):
+        with patch.object(retry, "call_oci", return_value=response(0, "not JSON")) as oci:
+            with self.assertRaisesRegex(RuntimeError, "OCI instance list.*not JSON"):
+                retry.retry_launch("oci", self.args)
+            oci.assert_called_once()
+
+    def test_empty_launch_output_is_ambiguous(self):
+        with patch.object(retry, "call_oci", side_effect=[self.empty, response(0)]) as oci:
+            with self.assertRaisesRegex(RuntimeError, r"OCI instance launch.*\(no output\)"):
+                retry.retry_launch("oci", self.args)
+            self.assertEqual(oci.call_count, 2)
+
+    def test_launch_error_includes_exit_status_and_actual_message(self):
+        denied = response(1, stderr="ServiceError: NotAuthenticated")
+        with (
+            patch.object(retry, "call_oci", side_effect=[self.empty, denied]),
+            patch.object(retry, "log") as log,
+        ):
+            self.assertEqual(retry.retry_launch("oci", self.args), 1)
+            log.assert_any_call("OCI instance launch failed (exit 1): ServiceError: NotAuthenticated")
+
+    def test_timeout_names_the_command(self):
+        command = ["oci", "compute", "instance", "launch"]
+        with patch.object(subprocess, "run", side_effect=subprocess.TimeoutExpired(command, 120)):
+            with self.assertRaisesRegex(RuntimeError, "OCI compute instance launch timed out"):
+                retry.call_oci(command)
+
     def test_launch_success(self):
         self.check_retry([self.empty, self.accepted], 0, 2, 0)
 

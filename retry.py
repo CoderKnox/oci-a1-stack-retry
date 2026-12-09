@@ -41,7 +41,27 @@ def parse_args():
 
 
 def call_oci(command):
-    return subprocess.run(command, capture_output=True, text=True, timeout=120, check=False)
+    operation = " ".join(command[1:4])
+    try:
+        return subprocess.run(command, capture_output=True, encoding="utf-8", errors="replace",
+                              timeout=120, check=False)
+    except subprocess.TimeoutExpired as error:
+        raise RuntimeError(f"OCI {operation} timed out after {error.timeout} seconds.") from error
+    except OSError as error:
+        raise RuntimeError(f"Could not run OCI {operation}: {error}") from error
+
+
+def read_data(result, operation, *, empty_list=False):
+    stdout = result.stdout.strip()
+    # OCI CLI emits no JSON when a list response has no items or displayed headers.
+    if empty_list and not stdout:
+        return []
+    try:
+        return json.loads(stdout)["data"]
+    except (ValueError, KeyError, TypeError) as error:
+        detail = result.stderr.strip() or stdout[:240] or "(no output)"
+        raise RuntimeError(f"OCI {operation} returned an unreadable response: {error}. "
+                           f"CLI output: {detail}") from error
 
 
 def retry_launch(oci, args):
@@ -55,11 +75,18 @@ def retry_launch(oci, args):
     ]
     lookup = call_oci([*base, "list", *options, "--all"])
     if lookup.returncode:
-        log(lookup.stderr.strip() or lookup.stdout.strip() or "OCI instance lookup failed.")
+        detail = lookup.stderr.strip() or lookup.stdout.strip() or "(no output)"
+        log(f"OCI instance list failed (exit {lookup.returncode}): {detail}")
         return 1
-    for instance in json.loads(lookup.stdout)["data"]:
-        if instance["lifecycle-state"] != "TERMINATED":
-            log(f"{INSTANCE_NAME} already exists ({instance['lifecycle-state']}).")
+    instances = read_data(lookup, "instance list", empty_list=True)
+    if not isinstance(instances, list):
+        raise RuntimeError("OCI instance list returned data that is not a list.")
+    for instance in instances:
+        state = instance.get("lifecycle-state") if isinstance(instance, dict) else None
+        if not isinstance(state, str) or not state:
+            raise RuntimeError("OCI instance list returned an instance without a lifecycle state.")
+        if state != "TERMINATED":
+            log(f"{INSTANCE_NAME} already exists ({state}).")
             return 0
 
     launch = [
@@ -74,14 +101,16 @@ def retry_launch(oci, args):
         log(f"Attempt {attempt}/{args.attempts}.")
         result = call_oci(launch)
         if result.returncode == 0:
-            instance_id = json.loads(result.stdout)["data"]["id"]
+            instance = read_data(result, "instance launch")
+            instance_id = instance.get("id") if isinstance(instance, dict) else None
             if not isinstance(instance_id, str) or not instance_id.startswith("ocid1.instance."):
-                log("Launch returned an unexpected result. Check OCI Console before restarting.")
+                log("OCI instance launch did not return a valid instance OCID. "
+                    "Check OCI Console before restarting.")
                 return 1
             log(f"Launch accepted: {instance_id}. Check the instance state in OCI Console.")
             return 0
-        error = (result.stderr or result.stdout).strip()
-        log(error or "OCI launch did not return an error message.")
+        error = result.stderr.strip() or result.stdout.strip() or "(no output)"
+        log(f"OCI instance launch failed (exit {result.returncode}): {error}")
         if "out of host capacity" not in error.lower():
             log("Stopped. Check OCI Console before restarting.")
             return 1
@@ -123,9 +152,8 @@ def main():
                 log("Another retry process is already running.")
                 return 1
             return retry_launch(oci, args)
-    except (OSError, subprocess.TimeoutExpired, ValueError, KeyError, TypeError) as error:
-        log(f"Stopped after an unexpected result ({type(error).__name__}). "
-            "Check OCI Console before restarting.")
+    except (OSError, RuntimeError) as error:
+        log(f"Stopped: {error} Check OCI Console before restarting.")
         return 1
     except KeyboardInterrupt:
         log("Stopped. Check OCI Console before restarting.")
