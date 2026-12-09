@@ -1,7 +1,6 @@
-.env
-*.pem
-*.key
-*.tfstate*
-config.env
-.venv/
 __pycache__/
+.venv/
+*.log
+*.pem
+.oci/
+target.pub
